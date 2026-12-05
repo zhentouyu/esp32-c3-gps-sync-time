@@ -1,0 +1,13 @@
+# SuperMini(C3) 只有一根 Type-C 且直连 GPIO18/19（原生 USB-Serial-JTAG），
+# 板上没有 UART0 引出，所以控制台必须走 USB，否则日志看不见。
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# SuperMini 板载 4MB Flash
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# 1ms tick：后续 PPS 标志位轮询、串口超时都用毫秒级粒度，避免 10ms 量化误差
+CONFIG_FREERTOS_HZ=1000
+
+# 开机自检要等 GPS 模块 1Hz 输出，默认 5s 任务看门狗余量足够，但这里显式放宽，
+# 防止后续加长探测窗口时误触发复位
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10

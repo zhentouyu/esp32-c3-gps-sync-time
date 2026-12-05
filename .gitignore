@@ -1,0 +1,17 @@
+# ESP-IDF build output / generated config
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+
+# Python
+__pycache__/
+*.py[cod]
+pc/logs/
+
+# Windows deploy bundle (generated)
+dist/
+
+# Editors
+.vscode/
+.idea/
