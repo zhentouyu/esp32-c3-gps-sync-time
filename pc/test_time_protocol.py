@@ -217,6 +217,14 @@ class TestSelectBest(unittest.TestCase):
         self.assertFalse(sel.mixed)
 
 
+class _FakeNtp:
+    def __init__(self):
+        self.goods = []
+
+    def observe(self, good: bool, now: float) -> None:
+        self.goods.append(good)
+
+
 class TestEvaluateRound(unittest.TestCase):
     """验证主循环的调时决策，尤其是失败时给 `--once` 非零退出码。"""
 
@@ -253,6 +261,41 @@ class TestEvaluateRound(unittest.TestCase):
     def test_no_usable_sample_returns_false(self):
         sample = make_sample(STATE_SEVERE, 0.0001)
         self.assertFalse(evaluate_round([sample], 1, self._args(), self._log()))
+
+    def test_ntp_good_for_ok_within_threshold(self):
+        ntp = _FakeNtp()
+        sample = make_offset_sample(0.005)
+        with patch("gps_timesync.set_system_time_utc"):
+            evaluate_round([sample], 1, self._args(), self._log(), ntp)
+        self.assertEqual(ntp.goods, [True])
+
+    def test_ntp_not_good_for_warn_state(self):
+        ntp = _FakeNtp()
+        sample = make_offset_sample(0.005, state=STATE_WARN)
+        with patch("gps_timesync.set_system_time_utc"):
+            evaluate_round([sample], 1, self._args(), self._log(), ntp)
+        self.assertEqual(ntp.goods, [False])
+
+    def test_ntp_good_after_successful_adjustment(self):
+        ntp = _FakeNtp()
+        sample = make_offset_sample(0.05)
+        with patch("gps_timesync.set_system_time_utc"):
+            evaluate_round([sample], 1, self._args(), self._log(), ntp)
+        self.assertEqual(ntp.goods, [True])
+
+    def test_ntp_not_good_when_adjustment_fails(self):
+        ntp = _FakeNtp()
+        sample = make_offset_sample(0.05)
+        with patch("gps_timesync.set_system_time_utc",
+                   side_effect=TimeSetError("denied")):
+            evaluate_round([sample], 1, self._args(), self._log(), ntp)
+        self.assertEqual(ntp.goods, [False])
+
+    def test_ntp_not_good_when_no_usable_sample(self):
+        ntp = _FakeNtp()
+        sample = make_sample(STATE_SEVERE, 0.0001)
+        evaluate_round([sample], 1, self._args(), self._log(), ntp)
+        self.assertEqual(ntp.goods, [False])
 
 
 class TestTargetAndBackoff(unittest.TestCase):

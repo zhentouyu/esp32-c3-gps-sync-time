@@ -8,6 +8,8 @@ Run this script from an elevated PowerShell in the bundle root.
 Examples:
   .\install_service.ps1
   .\install_service.ps1 -DisableW32Time
+  .\install_service.ps1 -ServeNtp
+  .\install_service.ps1 -ServeNtp -NtpUnsyncAfter 60
   .\install_service.ps1 -Reinstall -NoStart
 #>
 [CmdletBinding()]
@@ -15,10 +17,19 @@ param(
     [string]$ServiceName = "GpsTimeSync",
     [switch]$Reinstall,
     [switch]$NoStart,
-    [switch]$DisableW32Time
+    [switch]$DisableW32Time,
+    [switch]$ServeNtp,
+    [int]$NtpUnsyncAfter = 30
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($ServeNtp -and $DisableW32Time) {
+    throw "Do not combine -ServeNtp with -DisableW32Time: NTP serving requires w32time."
+}
+if ($ServeNtp -and $NtpUnsyncAfter -le 0) {
+    throw "-NtpUnsyncAfter must be > 0 seconds."
+}
 
 function Test-Admin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -67,7 +78,15 @@ if ($existing) {
     Invoke-Nssm @("remove", $ServiceName, "confirm")
 }
 
-if ($DisableW32Time) {
+if ($ServeNtp) {
+    $w32 = Get-Service -Name w32time -ErrorAction SilentlyContinue
+    if ($w32) {
+        Write-Host "NTP serving requested: the app will configure w32time (NoSync) and UDP 123 firewall rules."
+        Write-Host "w32time will be enabled/restarted by the app; do not disable it after this."
+    } else {
+        throw "w32time service not found; cannot enable NTP serving."
+    }
+} elseif ($DisableW32Time) {
     $w32 = Get-Service -Name w32time -ErrorAction SilentlyContinue
     if ($w32) {
         if ($w32.Status -eq "Running") {
@@ -88,10 +107,19 @@ if ($DisableW32Time) {
 }
 
 Write-Host "Installing service '$ServiceName'..."
-Invoke-Nssm @("install", $ServiceName, $python, "-u", $app)
+$appArgs = @("-u", $app)
+if ($ServeNtp) {
+    $appArgs += @("--serve-ntp", "--ntp-unsync-after", "$NtpUnsyncAfter")
+}
+$installArgs = @("install", $ServiceName, $python) + $appArgs
+Invoke-Nssm $installArgs
 
 Invoke-Nssm @("set", $ServiceName, "DisplayName", "GPS Time Sync")
-Invoke-Nssm @("set", $ServiceName, "Description", "Set the Windows clock from ESP32-C3 GPS 1PPS over USB CDC.")
+$description = "Set the Windows clock from ESP32-C3 GPS 1PPS over USB CDC."
+if ($ServeNtp) {
+    $description += " Serve NTP on UDP 123 only while GPS sync is valid."
+}
+Invoke-Nssm @("set", $ServiceName, "Description", $description)
 Invoke-Nssm @("set", $ServiceName, "AppDirectory", $appDir)
 Invoke-Nssm @("set", $ServiceName, "Start", "SERVICE_AUTO_START")
 Invoke-Nssm @("set", $ServiceName, "ObjectName", "LocalSystem")
@@ -127,3 +155,7 @@ Write-Host "Verify with:"
 Write-Host "  Get-Service $ServiceName"
 Write-Host "  Get-Content `"$env:ProgramData\GpsTimeSync\gps_timesync.log`" -Tail 30 -Wait"
 Write-Host "  w32tm /stripchart /computer:ntp.aliyun.com /dataonly /samples:5   # rough sanity check only"
+if ($ServeNtp) {
+    Write-Host "  Get-NetFirewallRule -DisplayName 'NTP Block (unsynced)'"
+    Write-Host "  w32tm /query /configuration"
+}

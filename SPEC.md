@@ -132,6 +132,21 @@ Offset = [(T2 - T1_wall) + (T3 - T4_wall)] / 2
 - PC 不直接配置 GPS：USB 写入只会到 ESP32 的 USB-CDC，GPS 的星座/波特率/
   NMEA 句子由固件负责。
 
+### 可选：NTP 服务器模式
+
+`--serve-ntp` 让本机通过 Windows w32time 对外提供 NTP/SNTP 服务：
+
+- w32time 配置：`NtpServer\Enabled=1`、`AnnounceFlags=5`、
+  `Parameters\Type=NoSync`、自动启动并重启服务；
+- 防火墙入站 UDP 123：创建 `NTP Allow` 与 `NTP Block (unsynced)` 两条规则；
+- 启动时阻断，直到第一轮可信样本；
+- “可信”要求选中的样本为 `0x00`，且 `|Offset| <= threshold` 或本轮调时成功；
+- `0x01/0x02/0x03` 不用于 NTP 供时；
+- 超过 `--ntp-unsync-after`（默认 30 秒）没有可信样本则阻断，恢复后放行；
+- 进程正常退出时重新阻断；
+- 仅 Windows，需要管理员/LocalSystem，不能和 `--dry-run` 同用；
+- 服务安装使用 `-ServeNtp`，不能和 `-DisableW32Time` 同用。
+
 ## 10. 验证状态
 
 已验证：
@@ -139,11 +154,12 @@ Offset = [(T2 - T1_wall) + (T3 - T4_wall)] / 2
 - GPS 定位、PPS、锚点绑定、`0x03 → 0x00`；
 - USB 19 字节协议、Linux USB 往返约 0.3ms；
 - Windows 前台 `SetSystemTime`：`+1005.849ms`，`exit=0`；
-- ESP32 主机单测 161 条、PC 单测 31 条。
+- ESP32 主机单测 161 条、PC 单测 44 条。
 
 待验证：
 
 - Windows NSSM 服务模式、服务自启、服务日志、COM 号重枚举；
+- NTP 服务器模式：w32time 配置、UDP 123 防火墙规则、放行/阻断切换；
 - 物理断开 GPIO3 后的 `0x01/0x02` 降级；
 - 9600 慢速配置路径；
 - 调时后下一轮偏差复测。

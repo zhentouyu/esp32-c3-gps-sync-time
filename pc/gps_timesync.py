@@ -1,5 +1,5 @@
 """
-切片 D：Windows 端 GPS 对时主程序。
+Windows 端 GPS 对时主程序。
 
 工作方式（与 SPEC.md 一致）：
   1. 按 VID:PID 找 ESP32-C3，打开串口；
@@ -7,6 +7,9 @@
   3. 本轮样本里取 USB 往返 Delay 最小的一个；
   4. 用该样本算 Offset，|Offset| > 10ms 才用 SetSystemTime 跳变调时；
   5. 串口异常则关闭串口，按 1→5→10→30 秒退避重连。
+
+可选 --serve-ntp：把本机配置成 NTP 服务器（w32time + 防火墙规则），
+并根据 GPS 同步质量自动放行/阻断 UDP 123。
 
 Linux 上调试请加 --dry-run：只测量、写日志，不调用 SetSystemTime。
 """
@@ -28,9 +31,11 @@ from typing import List, Optional
 # serial_link / time_protocol / windows_clock 这些同目录模块能被导入。
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from ntp_server import (NtpServerController, NtpServerError,
+                        WindowsNtpBackend)
 from serial_link import (DEFAULT_TIMEOUT_S, LinkError, SerialLink,
                          discover_port, format_ports)
-from time_protocol import (Sample, backoff_next, select_best,
+from time_protocol import (STATE_OK, Sample, backoff_next, select_best,
                            target_utc_seconds)
 from windows_clock import TimeSetError, set_system_time_utc
 
@@ -40,6 +45,7 @@ DEFAULT_SAMPLES = 10
 DEFAULT_INTERVAL_S = 1.0
 DEFAULT_MIN_OK = 5
 DEFAULT_THRESHOLD_MS = 10.0
+DEFAULT_NTP_UNSYNC_AFTER_S = 30.0
 
 # 日志按 5MB 轮转，保留 5 份；服务长期运行不会把磁盘写满。
 LOG_MAX_BYTES = 5 * 1024 * 1024
@@ -99,12 +105,21 @@ def format_utc_s(seconds: float) -> str:
     return format_utc_us(int(seconds * 1_000_000))
 
 
+def _observe_ntp(ntp: Optional[NtpServerController], good: bool) -> None:
+    """把本轮的“能否用于 NTP 供时”告诉控制器；未启用时是空操作。"""
+    if ntp is not None:
+        ntp.observe(good, time.perf_counter())
+
+
 def evaluate_round(samples: List[Sample], attempts: int,
-                   args: argparse.Namespace, log: logging.Logger) -> bool:
+                   args: argparse.Namespace, log: logging.Logger,
+                   ntp: Optional[NtpServerController] = None) -> bool:
     """
     处理一轮样本，返回本轮是否有可参与调时的样本。
 
     选择规则和日志都在这里，方便把“为什么调/为什么不调”写清楚。
+    NTP 供时比 PC 调时更严格：只有选中的样本是 0x00 且时间已经可信
+    （偏差在阈值内，或本 round 调时成功）才算 good。
     """
     sel = select_best(samples, min_ok_samples=args.min_ok)
     dropped = attempts - len(samples)
@@ -124,6 +139,7 @@ def evaluate_round(samples: List[Sample], attempts: int,
     best = sel.best
     if best is None:
         log.warning("本轮没有可参与调时的样本（0x02/0x03 或全部超时/丢弃），跳过")
+        _observe_ntp(ntp, False)
         return False
 
     log.info(
@@ -136,6 +152,7 @@ def evaluate_round(samples: List[Sample], attempts: int,
     if abs(best.offset) <= threshold_s:
         log.info("偏差 %+.3fms 在阈值 %.1fms 内，本轮不调时",
                  best.offset * 1000.0, args.threshold_ms)
+        _observe_ntp(ntp, best.state == STATE_OK)
         return True
 
     target = target_utc_seconds(best, time.perf_counter())
@@ -145,6 +162,7 @@ def evaluate_round(samples: List[Sample], attempts: int,
     if args.dry_run:
         log.info("dry-run：跳过 SetSystemTime（本次本应跳变 %+.3fms）",
                  best.offset * 1000.0)
+        _observe_ntp(ntp, False)
         return True
 
     try:
@@ -153,14 +171,17 @@ def evaluate_round(samples: List[Sample], attempts: int,
         # 调时失败不关串口：下一轮还能继续测量，权限问题会持续报错。
         # 返回 False 让 `--once` 用非零退出码暴露权限/API 问题。
         log.error("调时失败：%s", exc)
+        _observe_ntp(ntp, False)
         return False
 
     log.warning("调时完成：目标 UTC=%s", format_utc_s(target))
+    _observe_ntp(ntp, best.state == STATE_OK)
     return True
 
 
 def run_session(link: SerialLink, args: argparse.Namespace,
-                log: logging.Logger) -> bool:
+                log: logging.Logger,
+                ntp: Optional[NtpServerController] = None) -> bool:
     """
     连续采样：每 interval 秒一次，每 samples 次处理一轮。
 
@@ -198,8 +219,13 @@ def run_session(link: SerialLink, args: argparse.Namespace,
                 log.debug("样本：state=0x%02X（T2/T3=0，无有效时间），仅计入状态",
                           sample.state)
 
+        # 即使本轮还没结束，也要每秒检查一次 NTP 超时；
+        # 串口半死不活、全是超时样本时尤其重要。
+        if ntp is not None:
+            ntp.tick(time.perf_counter())
+
         if attempts >= args.samples:
-            had_usable = evaluate_round(samples, attempts, args, log)
+            had_usable = evaluate_round(samples, attempts, args, log, ntp)
             if args.once:
                 return had_usable
             attempts = 0
@@ -211,10 +237,47 @@ def run_session(link: SerialLink, args: argparse.Namespace,
                 next_t = time.perf_counter()
 
 
+def sleep_with_ntp(seconds: float, ntp: Optional[NtpServerController]) -> None:
+    """
+    退避等待时也保持 NTP 超时检查。
+
+    串口断开后可能等 30 秒；如果直接 time.sleep(30)，NTP 会晚 30 秒才阻断。
+    这里每秒 tick 一次，保证 --ntp-unsync-after 仍然有效。
+    """
+    end = time.perf_counter() + seconds
+    while True:
+        now = time.perf_counter()
+        if ntp is not None:
+            ntp.tick(now)
+        remaining = end - now
+        if remaining <= 0:
+            return
+        time.sleep(min(1.0, remaining))
+
+
 def run(args: argparse.Namespace, log: logging.Logger) -> int:
+    if args.serve_ntp and os.name != "nt":
+        log.error("--serve-ntp 只在 Windows 上可用")
+        return 2
+    if args.serve_ntp and args.dry_run:
+        log.error("--serve-ntp 不能和 --dry-run 一起使用")
+        return 2
     if not args.dry_run and os.name != "nt":
         log.error("当前不是 Windows，SetSystemTime 不可用；请加 --dry-run")
         return 2
+
+    ntp: Optional[NtpServerController] = None
+    if args.serve_ntp:
+        try:
+            ntp = NtpServerController(
+                WindowsNtpBackend(),
+                unsync_after_s=args.ntp_unsync_after,
+                log=log,
+            )
+            ntp.start(time.perf_counter())
+        except NtpServerError as exc:
+            log.error("启用 NTP 服务器失败：%s", exc)
+            return 2
 
     backoff_s = 1
     try:
@@ -226,7 +289,7 @@ def run(args: argparse.Namespace, log: logging.Logger) -> int:
                 log.info("串口已打开：%s", port)
                 backoff_s = 1  # 成功打开即复位退避
 
-                had_usable = run_session(link, args, log)
+                had_usable = run_session(link, args, log, ntp)
                 if args.once:
                     return 0 if had_usable else 1
 
@@ -238,12 +301,18 @@ def run(args: argparse.Namespace, log: logging.Logger) -> int:
                 if link is not None:
                     link.close()
 
-            time.sleep(backoff_s)
+            sleep_with_ntp(backoff_s, ntp)
             backoff_s = backoff_next(backoff_s)
 
     except KeyboardInterrupt:
         log.info("收到 Ctrl+C，退出")
         return 0
+    finally:
+        if ntp is not None:
+            try:
+                ntp.close()
+            except NtpServerError as exc:
+                log.error("退出时阻断 NTP 失败：%s", exc)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -262,6 +331,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"0x00 样本达到多少条才不再混用 0x01，默认 {DEFAULT_MIN_OK}")
     p.add_argument("--threshold-ms", type=float, default=DEFAULT_THRESHOLD_MS,
                    help=f"超过多少毫秒才调时，默认 {DEFAULT_THRESHOLD_MS}")
+    p.add_argument("--serve-ntp", "--ntp-server", dest="serve_ntp",
+                   action="store_true",
+                   help="把本机作为 NTP 服务器（w32time + 防火墙；仅 Windows，需管理员）")
+    p.add_argument("--ntp-unsync-after", type=float,
+                   default=DEFAULT_NTP_UNSYNC_AFTER_S,
+                   help="超过多少秒没有有效 GPS 同步就阻断 NTP，"
+                        f"默认 {DEFAULT_NTP_UNSYNC_AFTER_S:.0f}")
     p.add_argument("--log-file", help="日志文件；默认 Windows ProgramData 或脚本旁 logs/")
     p.add_argument("--verbose", action="store_true", help="输出每条样本的 DEBUG 日志")
     return p
@@ -279,6 +355,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("--min-ok 必须 >= 0")
     if args.threshold_ms < 0:
         parser.error("--threshold-ms 必须 >= 0")
+    if args.ntp_unsync_after <= 0:
+        parser.error("--ntp-unsync-after 必须 > 0")
+    if args.serve_ntp and args.dry_run:
+        parser.error("--serve-ntp 不能和 --dry-run 一起使用")
 
     if args.list_ports:
         print(format_ports())
@@ -292,9 +372,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     LOG.info("GPS 对时启动：samples=%d interval=%.2fs min_ok=%d threshold=%.1fms "
-             "dry_run=%s log=%s",
+             "dry_run=%s serve_ntp=%s ntp_unsync_after=%.0fs log=%s",
              args.samples, args.interval, args.min_ok,
-             args.threshold_ms, args.dry_run, log_path)
+             args.threshold_ms, args.dry_run, args.serve_ntp,
+             args.ntp_unsync_after, log_path)
 
     return run(args, LOG)
 

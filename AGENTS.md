@@ -38,7 +38,7 @@ run test/fix_gate_host_test.c main/fix_gate.c
 run test/usb_protocol_host_test.c main/usb_protocol.c
 ```
 
-PC tests: **31 PASS** total. There is no CI; run tests manually.
+PC tests: **44 PASS** total. There is no CI; run tests manually.
 
 ## Firmware gotchas
 
@@ -87,11 +87,16 @@ PC tests: **31 PASS** total. There is no CI; run tests manually.
   `..\app`; `gps_timesync.py` also inserts its own directory. Keep app modules in
   `app/` or update both mechanisms.
 - Do not run the foreground client and the NSSM service at the same time; they
-  fight over the serial port. Disable/stop `w32time` when the service is
-  authoritative.
-- Unverified on real hardware: NSSM service mode, physical `0x01/0x02` PPS
-  disconnect, 9600 slow configuration path, Windows COM re-enumeration. Do not
-  describe these as proven.
+  fight over the serial port.
+- `--serve-ntp` uses w32time as the NTP server and toggles firewall rules. It
+  sets w32time `Type=NoSync`, requires admin/LocalSystem, and cannot be combined
+  with `--dry-run` or `install_service.ps1 -DisableW32Time`. It starts with UDP
+  123 blocked, only opens after a valid `0x00` round, and re-blocks on graceful
+  exit. Uninstall does not remove the firewall rules or restore w32time. NTP
+  serving itself is not yet verified on Windows hardware.
+- Unverified on real hardware: NSSM service mode, NTP server mode, physical
+  `0x01/0x02` PPS disconnect, 9600 slow configuration path, Windows COM
+  re-enumeration. Do not describe these as proven.
 
 ## Repo hygiene
 

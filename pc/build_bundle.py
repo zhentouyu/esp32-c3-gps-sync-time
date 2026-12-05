@@ -42,6 +42,7 @@ APP_FILES = [
     "time_protocol.py",
     "serial_link.py",
     "windows_clock.py",
+    "ntp_server.py",
 ]
 
 SERVICE_FILES = [

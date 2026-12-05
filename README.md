@@ -3,12 +3,13 @@
 GPS（1PPS + NMEA）→ ESP32-C3（原生 USB-CDC）→ Windows PC。
 
 ESP32 从 GPS 建立 UTC 锚点，PC 每秒读取一次时间，按需校准 Windows 系统时钟。
-整条链路**不使用 NTP**，GPS 是唯一时间源。
+整条链路**不从 NTP 获取时间**，GPS 是唯一时间源；可选把本机作为 NTP 服务器对外供时。
 
 **当前状态**
 
 - ESP32 固件、PC 客户端、Windows 前台 `SetSystemTime` 均已真机验证；
 - Windows NSSM 服务模式、`0x01/0x02` 物理断 PPS、9600 慢速配置路径仍待补测；
+- 可选 `--serve-ntp` 通过 w32time 对外供时，尚未在 Windows 真机验证；
 - 最新实测：Linux USB 往返约 **0.3ms**，Windows 约 **1.3~5.9ms**；
 - Windows 真机调时成功：该机时钟慢约 1 秒，`SetSystemTime` 跳变 `+1005.849ms`，`exit=0`。
 
@@ -186,6 +187,29 @@ echo "exit=$LASTEXITCODE"
 > PC 写入 USB 的字节只会进入 ESP32 的 USB-CDC，不会到达 GPS UART。
 > GPS 的星座、波特率和 NMEA 句子配置只能由 ESP32 固件完成。
 
+## 作为 NTP 服务器（可选）
+
+Windows 上可以让本机通过 w32time 对外供时。Python 用 `--serve-ntp` 完成：
+
+- 配置 w32time：`NtpServer\Enabled=1`、`AnnounceFlags=5`、`Type=NoSync`；
+- 创建防火墙规则 `NTP Allow` 与 `NTP Block (unsynced)`；
+- 启动时先阻断 UDP 123，直到收到第一轮可信的 `0x00`；
+- GPS 降级/失联超过 `--ntp-unsync-after`（默认 30 秒）后阻断；
+- 恢复可信 `0x00` 后自动放行；进程退出时重新阻断。
+
+```powershell
+# 前台（管理员）
+.\run_timesync.cmd --serve-ntp --verbose
+
+# 服务
+.\install_service.ps1 -ServeNtp
+.\install_service.ps1 -ServeNtp -NtpUnsyncAfter 60
+```
+
+`-ServeNtp` 不能和 `-DisableW32Time` 同用；`--serve-ntp` 也不能和
+`--dry-run` 同用。Windows w32time 是 SNTP 风格实现，精度最终取决于系统时钟。
+详见 [pc/README.md](pc/README.md)。
+
 ## 实测结果
 
 | 项目 | 结果 |
@@ -214,17 +238,20 @@ gcc -std=c11 -Wall -Wextra -Werror -Imain test/fix_gate_host_test.c main/fix_gat
 gcc -std=c11 -Wall -Wextra -Werror -Imain test/usb_protocol_host_test.c main/usb_protocol.c -o /tmp/usb_protocol_test && /tmp/usb_protocol_test
 ```
 
-PC 端另有 **31 条** Python 单测：
+PC 端另有 **44 条** Python 单测：
 
 ```bash
 python pc/test_time_protocol.py
 python pc/test_serial_link.py
+python pc/test_ntp_server.py
 ```
 
 ## 已知限制 / 待办
 
 - **Windows 服务模式尚未真机验证**：前台 `SetSystemTime` 已成功；NSSM 自启、
   LocalSystem 权限、服务日志、COM 号重枚举仍需在目标设备补测。
+- **NTP 服务器模式尚未真机验证**：w32time 配置、UDP 123 防火墙规则、
+  `--serve-ntp` 的放行/阻断切换需要在 Windows 目标设备验证。
 - **`0x01/0x02` 尚未物理断 PPS 验证**：状态机有单测覆盖，但还没拔掉 GPIO3 观察
   2 秒后 `0x01`、10 秒后 `0x02`、恢复后回到 `0x00`。
 - **9600 慢路径尚未真机验证**：快速断电 3 秒不足以让模块真正复位；需要长时间断电
