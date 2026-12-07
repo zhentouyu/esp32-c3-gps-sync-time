@@ -154,7 +154,7 @@ Offset = [(T2 - T1_wall) + (T3 - T4_wall)] / 2
 - GPS 定位、PPS、锚点绑定、`0x03 → 0x00`；
 - USB 19 字节协议、Linux USB 往返约 0.3ms；
 - Windows 前台 `SetSystemTime`：`+1005.849ms`，`exit=0`；
-- ESP32 主机单测 161 条、PC 单测 44 条。
+- ESP32 主机单测 161 条、PC 单测 46 条。
 
 待验证：
 

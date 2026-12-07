@@ -38,7 +38,7 @@ run test/fix_gate_host_test.c main/fix_gate.c
 run test/usb_protocol_host_test.c main/usb_protocol.c
 ```
 
-PC tests: **44 PASS** total. There is no CI; run tests manually.
+PC tests: **46 PASS** total. There is no CI; run tests manually.
 
 ## Firmware gotchas
 

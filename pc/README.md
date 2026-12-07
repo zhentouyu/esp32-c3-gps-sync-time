@@ -15,7 +15,7 @@ Windows 端读取 ESP32-C3 的 19 字节 UTC 响应，按 NTP 公式估算偏差
 | `ntp_server.py` | 可选 NTP 服务器：w32time 配置、防火墙放行/阻断、同步状态机 |
 | `test_time_protocol.py` | 30 条纯逻辑单测 |
 | `test_serial_link.py` | 6 条假串口分帧/超时/错误单测 |
-| `test_ntp_server.py` | 8 条 NTP 控制器状态机单测 |
+| `test_ntp_server.py` | 10 条 NTP 控制器/脚本单测 |
 | `build_bundle.py` | 组装 Windows 离线部署包（Python + pyserial + NSSM） |
 | `service/install_service.ps1` | 以 LocalSystem 安装 NSSM 服务 |
 | `service/uninstall_service.ps1` | 停止并删除服务 |
@@ -371,4 +371,4 @@ python pc/test_serial_link.py
 python pc/test_ntp_server.py
 ```
 
-共 44 条，不依赖 Windows，也不需要插板子。
+共 46 条，不依赖 Windows，也不需要插板子。

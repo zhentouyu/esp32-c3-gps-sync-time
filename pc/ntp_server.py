@@ -130,7 +130,11 @@ if (-not (Get-NetFirewallRule -DisplayName '{BLOCK_RULE}' -ErrorAction SilentlyC
         self._powershell(script, "创建 NTP 防火墙规则")
 
     def set_blocked(self, blocked: bool) -> None:
-        value = "$true" if blocked else "$false"
+        # 注意：-Enabled 的参数类型是 NetSecurity.Enabled 枚举，不是 Boolean。
+        # 传 PowerShell 的 $true/$false 会在部分 Windows 版本上报
+        # "无法将 System.Boolean 转换为 NetSecurity.Enabled"。
+        # 裸词 True/False 会被转换成枚举成员。
+        value = "True" if blocked else "False"
         self._powershell(
             "$ErrorActionPreference = 'Stop'; "
             f"Set-NetFirewallRule -DisplayName '{BLOCK_RULE}' -Enabled {value}",

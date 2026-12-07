@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 import unittest
+from unittest.mock import MagicMock, patch
 
-from ntp_server import NtpServerController
+from ntp_server import NtpServerController, WindowsNtpBackend
 
 
 class FakeBackend:
@@ -90,6 +91,28 @@ class TestNtpServerController(unittest.TestCase):
     def test_rejects_non_positive_timeout(self) -> None:
         with self.assertRaises(ValueError):
             NtpServerController(self.backend, unsync_after_s=0)
+
+
+class TestWindowsBackendScripts(unittest.TestCase):
+    def _script(self, blocked: bool) -> str:
+        backend = WindowsNtpBackend()
+        with patch("ntp_server.subprocess.run") as run:
+            run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+            backend.set_blocked(blocked)
+        args = run.call_args.args[0]
+        return args[args.index("-Command") + 1]
+
+    def test_block_uses_enum_word_true(self) -> None:
+        # 回归：-Enabled $true 在 Windows 上会报 Boolean -> NetSecurity.Enabled
+        # 转换失败；必须传裸词 True/False。
+        script = self._script(True)
+        self.assertIn("-Enabled True", script)
+        self.assertNotIn("$true", script)
+
+    def test_unblock_uses_enum_word_false(self) -> None:
+        script = self._script(False)
+        self.assertIn("-Enabled False", script)
+        self.assertNotIn("$false", script)
 
 
 if __name__ == "__main__":

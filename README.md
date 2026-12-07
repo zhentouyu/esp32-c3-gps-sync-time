@@ -238,7 +238,7 @@ gcc -std=c11 -Wall -Wextra -Werror -Imain test/fix_gate_host_test.c main/fix_gat
 gcc -std=c11 -Wall -Wextra -Werror -Imain test/usb_protocol_host_test.c main/usb_protocol.c -o /tmp/usb_protocol_test && /tmp/usb_protocol_test
 ```
 
-PC 端另有 **44 条** Python 单测：
+PC 端另有 **46 条** Python 单测：
 
 ```bash
 python pc/test_time_protocol.py
